@@ -47,6 +47,7 @@ public static partial class WindowsCredentialManager
 
     private static PSCredential ReadCredential(string target, NativeMethods.CRED_TYPE type)
     {
+        ValidateTarget(target);
         var credential = new NativeMethods.CREDENTIAL();
         IntPtr credPointer = IntPtr.Zero;
 
@@ -56,24 +57,32 @@ public static partial class WindowsCredentialManager
             if (read)
             {
                 credential = (NativeMethods.CREDENTIAL)Marshal.PtrToStructure(credPointer, typeof(NativeMethods.CREDENTIAL));
+                if (type == NativeMethods.CRED_TYPE.DOMAIN_PASSWORD && credential.CredentialBlobSize == 0)
+                {
+                    throw new InvalidOperationException("Windows did not expose the domain-password secret.");
+                }
+                if (credential.CredentialBlobSize % 2 != 0)
+                {
+                    throw new InvalidOperationException("The credential blob is not a UTF-16 text secret.");
+                }
                 int charCount = (int)credential.CredentialBlobSize / 2;
                 var securePassword = new SecureString();
 
                 if (credential.CredentialBlob != IntPtr.Zero && charCount > 0)
                 {
-                    // Use Marshal.PtrToStringUni to convert unmanaged memory to string
-                    string password = Marshal.PtrToStringUni(credential.CredentialBlob, charCount);
-                    if (password != null)
+                    for (int i = 0; i < charCount; i++)
                     {
-                        foreach (char c in password)
-                        {
-                            securePassword.AppendChar(c);
-                        }
+                        securePassword.AppendChar((char)Marshal.ReadInt16(credential.CredentialBlob, i * 2));
                     }
                 }
 
                 securePassword.MakeReadOnly();
                 return new PSCredential(credential.UserName, securePassword);
+            }
+            int errorCode = Marshal.GetLastWin32Error();
+            if (errorCode != ErrorNotFound)
+            {
+                throw new Win32Exception(errorCode, "Failed to read the Windows credential.");
             }
         }
         finally
@@ -160,52 +169,25 @@ public static partial class WindowsCredentialManager
     /// <returns>True if the credential was written successfully; otherwise, false.</returns>
     public static bool WriteCredential(string target, PSCredential credential)
     {
-        IntPtr passwordPtr = IntPtr.Zero;
-        string plainPassword = null;
-
         try
         {
-            // Convert SecureString to plain text
-            passwordPtr = Marshal.SecureStringToGlobalAllocUnicode(credential.Password);
-            plainPassword = Marshal.PtrToStringUni(passwordPtr);
-
-            IntPtr credentialBlobPtr = Marshal.StringToCoTaskMemUni(plainPassword);
-            try
-            {
-                var NativeCredential = new NativeMethods.CREDENTIAL
-                {
-                    TargetName = target,
-                    UserName = credential.UserName,
-                    CredentialBlob = credentialBlobPtr,
-                    CredentialBlobSize = (uint)(plainPassword.Length * 2),
-                    Type = NativeMethods.CRED_TYPE.GENERIC,
-                    Persist = 2
-                };
-
-                return NativeMethods.CredWrite(ref NativeCredential, 0);
-            }
-            finally
-            {
-                // Free allocated unmanaged string
-                Marshal.FreeCoTaskMem(credentialBlobPtr);
-            }
+            WriteCredentialOrThrow(target, credential);
+            return true;
         }
-        finally
+        catch (Win32Exception)
         {
-            if (passwordPtr != IntPtr.Zero)
-            {
-                // Zero out and free the unmanaged copy of SecureString
-                Marshal.ZeroFreeGlobalAllocUnicode(passwordPtr);
-            }
-
-            if (plainPassword != null)
-            {
-                // Overwrite managed clear text string as best effort
-                // (strings are immutable in .NET, so this doesn’t guarantee wiping from memory)
-                // Better just let GC handle it.
-                plainPassword = null;
-            }
+            return false;
         }
+    }
+
+    /// <summary>
+    /// Writes a generic credential, throwing a Win32Exception when Windows rejects it.
+    /// </summary>
+    /// <param name="target">The exact credential target name.</param>
+    /// <param name="credential">The credential to persist.</param>
+    public static void WriteCredentialOrThrow(string target, PSCredential credential)
+    {
+        WriteCredentialCore(target, credential, NativeMethods.CRED_TYPE.GENERIC, NativeMethods.CRED_PERSIST.LOCAL_MACHINE);
     }
 
     /// <summary>
@@ -215,13 +197,31 @@ public static partial class WindowsCredentialManager
     /// <param name="credential">The credential to persist.</param>
     public static void WriteDomainPasswordCredential(string target, PSCredential credential)
     {
-        if (string.IsNullOrWhiteSpace(target))
+        WriteCredentialCore(target, credential, NativeMethods.CRED_TYPE.DOMAIN_PASSWORD, NativeMethods.CRED_PERSIST.ENTERPRISE);
+    }
+
+    private static void ValidateTarget(string target)
+    {
+        if (string.IsNullOrWhiteSpace(target) || target.IndexOf('\0') >= 0)
         {
-            throw new ArgumentException("A credential target is required.", nameof(target));
+            throw new ArgumentException("A nonempty credential target without NUL characters is required.", nameof(target));
         }
+    }
+
+    private static void WriteCredentialCore(string target, PSCredential credential, NativeMethods.CRED_TYPE type, NativeMethods.CRED_PERSIST persist)
+    {
+        ValidateTarget(target);
         if (credential == null)
         {
             throw new ArgumentNullException(nameof(credential));
+        }
+        if (credential.UserName.IndexOf('\0') >= 0)
+        {
+            throw new ArgumentException("The username must not contain NUL characters.", nameof(credential));
+        }
+        if (credential.Password.Length > 1280)
+        {
+            throw new ArgumentException("The secret must not exceed 2560 bytes of UTF-16 text.", nameof(credential));
         }
 
         IntPtr credentialBlobPointer = IntPtr.Zero;
@@ -234,14 +234,14 @@ public static partial class WindowsCredentialManager
                 UserName = credential.UserName,
                 CredentialBlob = credentialBlobPointer,
                 CredentialBlobSize = (uint)(credential.Password.Length * 2),
-                Type = NativeMethods.CRED_TYPE.DOMAIN_PASSWORD,
-                Persist = (uint)NativeMethods.CRED_PERSIST.ENTERPRISE
+                Type = type,
+                Persist = (uint)persist
             };
 
             if (!NativeMethods.CredWrite(ref nativeCredential, 0))
             {
                 int errorCode = Marshal.GetLastWin32Error();
-                throw new Win32Exception(errorCode, $"Failed to write the domain-password credential for target '{target}'.");
+                throw new Win32Exception(errorCode, "Failed to write the Windows credential.");
             }
         }
         finally

@@ -1,0 +1,11 @@
+{
+	"mcpServers": {
+		"windows credential manager": {
+			"type": "stdio",
+			"command": "dotnet",
+			"args": [
+				"C:\\Repos\\Microsoft\\WCM-MCP\\artifacts\\server\\WcmMcp.dll"
+			]
+		}
+	}
+}
