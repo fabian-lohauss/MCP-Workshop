@@ -19,10 +19,67 @@ public sealed record CredentialReadResult(
 
 public sealed record CredentialWriteResult(string Target, CredentialKind Kind, bool Written);
 
+public sealed record SecretReadResult(string Name, bool Found, string? Secret = null);
+
+public sealed record SecretWriteResult(string Name, bool Written);
+
+public sealed record SecretDeleteResult(string Name, bool Deleted);
+
 [McpServerToolType]
 public sealed class CredentialTools
 {
+    private const string SecretPrefix = "WCM-MCP:Secret:";
     private static readonly object WriteLock = new();
+
+    [McpServerTool(Name = "create_secret", Destructive = false, Idempotent = false, OpenWorld = false)]
+    [Description("Create a named secret with a locally generated cryptographically random 32-character value. Requires only a logical name, not a username. Stores a Generic credential under WCM-MCP:Secret: and rejects existing targets. Returns only name and written, never the secret. Does not create a Web Credential or change an external service password.")]
+    public SecretWriteResult CreateSecret(
+        [Description("Logical secret name, without the internal WCM-MCP:Secret: prefix.")] string name)
+    {
+        var result = CreateRandomCredential(GetSecretTarget(name), "WCM-MCP");
+        return new(name, result.Written);
+    }
+
+    [McpServerTool(Name = "list_secrets", ReadOnly = true, OpenWorld = false)]
+    [Description("List logical secret names in the WCM-MCP:Secret: namespace, sorted without the internal prefix. Returns names only, never usernames or secret values. The namespace is a convention, not proof of ownership or a security boundary.")]
+    public string[] ListSecrets()
+    {
+        return ListCredentials()
+            .Where(target => target.StartsWith(SecretPrefix, StringComparison.OrdinalIgnoreCase)
+                && target.Length > SecretPrefix.Length)
+            .Select(target => target[SecretPrefix.Length..])
+            .Distinct(StringComparer.Ordinal)
+            .Order(StringComparer.Ordinal)
+            .ToArray();
+    }
+
+    [McpServerTool(Name = "read_secret", ReadOnly = true, OpenWorld = false)]
+    [Description("Read a named secret from the WCM-MCP:Secret: namespace. Returns name, found, and plaintext secret to the agent; missing names return found false and a null secret. Never falls back to an unprefixed credential. No username or internal target is returned.")]
+    public SecretReadResult ReadSecret(
+        [Description("Logical secret name, without the internal WCM-MCP:Secret: prefix.")] string name)
+    {
+        var result = ReadCredential(GetSecretTarget(name));
+        return new(name, result.Found, result.Secret);
+    }
+
+    [McpServerTool(Name = "delete_secret", Destructive = true, Idempotent = true, OpenWorld = false)]
+    [Description("Delete a named secret's Generic credential from the WCM-MCP:Secret: namespace without reading its value. Returns name and deleted: true when removed, false when missing. Other Windows failures are tool errors. Never deletes an unprefixed credential or changes an external service password.")]
+    public SecretDeleteResult DeleteSecret(
+        [Description("Logical secret name to delete, without the internal WCM-MCP:Secret: prefix.")] string name)
+    {
+        var target = GetSecretTarget(name);
+        try
+        {
+            lock (WriteLock)
+            {
+                return new(name, WindowsCredentialManager.DeleteCredential(target));
+            }
+        }
+        catch (Win32Exception exception)
+        {
+            throw new McpException($"Windows secret deletion failed (Win32 error {exception.NativeErrorCode}).");
+        }
+    }
 
     [McpServerTool(Name = "list_credentials", ReadOnly = true, OpenWorld = false)]
     [Description("List distinct credential target names visible to the current Windows user. Returns only exact names in sorted order, never usernames or secrets. Some listed credential types cannot be read or written by this server.")]
@@ -147,6 +204,15 @@ public sealed class CredentialTools
                 "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_", 32);
             return WriteCredential(target, userName, secret, kind);
         }
+    }
+
+    private static string GetSecretTarget(string name)
+    {
+        if (string.IsNullOrWhiteSpace(name) || name.Contains('\0'))
+        {
+            throw new McpException("A nonempty secret name without NUL characters is required.");
+        }
+        return SecretPrefix + name;
     }
 
     private static void ValidateUserName(string userName)

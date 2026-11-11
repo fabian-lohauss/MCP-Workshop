@@ -26,11 +26,20 @@ public sealed class ProtocolTests
         });
         await using var client = await McpClient.CreateAsync(transport, cancellationToken: timeout.Token);
         var tools = await client.ListToolsAsync(cancellationToken: timeout.Token);
-        Assert.Equal(["create_random_credential", "list_credentials", "read_credential", "write_credential"],
+        Assert.Equal(["create_random_credential", "create_secret", "delete_secret", "list_credentials", "list_secrets",
+                "read_credential", "read_secret", "write_credential"],
             tools.Select(tool => tool.Name).Order().ToArray());
+        var createSecretTool = Assert.Single(tools, tool => tool.Name == "create_secret");
+        Assert.Equal(["name"],
+            createSecretTool.JsonSchema.GetProperty("properties").EnumerateObject()
+                .Select(property => property.Name).ToArray());
+        var deleteSecretTool = Assert.Single(tools, tool => tool.Name == "delete_secret");
+        Assert.True(deleteSecretTool.ProtocolTool.Annotations?.DestructiveHint);
+        Assert.True(deleteSecretTool.ProtocolTool.Annotations?.IdempotentHint);
 
         var target = $"WCM-MCP.Tests:{Guid.NewGuid():N}";
         var randomTarget = $"WCM-MCP.Tests:{Guid.NewGuid():N}";
+        var secretName = $"WCM-MCP.Tests:{Guid.NewGuid():N}";
         const string secret = "protocol-test-secret-\u00e9";
         try
         {
@@ -88,6 +97,69 @@ public sealed class ProtocolTests
             }, cancellationToken: timeout.Token);
             Assert.True(duplicate.IsError);
             Assert.Equal(stored, new WcmMcp.CredentialTools().ReadCredential(randomTarget));
+
+            var createSecret = await client.CallToolAsync("create_secret", new Dictionary<string, object?>
+            {
+                ["name"] = secretName
+            }, cancellationToken: timeout.Token);
+            Assert.NotEqual(true, createSecret.IsError);
+            using var secretJson = JsonDocument.Parse(Assert.Single(createSecret.Content.OfType<TextContentBlock>()).Text);
+            Assert.Equal(["name", "written"],
+                secretJson.RootElement.EnumerateObject().Select(property => property.Name).Order().ToArray());
+            Assert.Equal(secretName, secretJson.RootElement.GetProperty("name").GetString());
+            Assert.True(secretJson.RootElement.GetProperty("written").GetBoolean());
+
+            var listSecrets = await client.CallToolAsync("list_secrets", new Dictionary<string, object?>(),
+                cancellationToken: timeout.Token);
+            Assert.NotEqual(true, listSecrets.IsError);
+            using var secretNamesJson = JsonDocument.Parse(Assert.Single(listSecrets.Content.OfType<TextContentBlock>()).Text);
+            var secretNames = secretNamesJson.RootElement.EnumerateArray().Select(item => item.GetString()!).ToArray();
+            Assert.Contains(secretName, secretNames);
+            Assert.DoesNotContain("WCM-MCP:Secret:" + secretName, secretNames);
+            Assert.DoesNotContain(target, secretNames);
+
+            var readSecret = await client.CallToolAsync("read_secret", new Dictionary<string, object?>
+            {
+                ["name"] = secretName
+            }, cancellationToken: timeout.Token);
+            Assert.NotEqual(true, readSecret.IsError);
+            using var readSecretJson = JsonDocument.Parse(Assert.Single(readSecret.Content.OfType<TextContentBlock>()).Text);
+            Assert.Equal(["found", "name", "secret"],
+                readSecretJson.RootElement.EnumerateObject().Select(property => property.Name).Order().ToArray());
+            Assert.Equal(secretName, readSecretJson.RootElement.GetProperty("name").GetString());
+            Assert.True(readSecretJson.RootElement.GetProperty("found").GetBoolean());
+            var generatedSecret = readSecretJson.RootElement.GetProperty("secret").GetString()!;
+            Assert.Matches("^[A-Za-z0-9_-]{32}$", generatedSecret);
+            Assert.DoesNotContain(generatedSecret, JsonSerializer.Serialize(createSecret));
+            Assert.DoesNotContain(generatedSecret, JsonSerializer.Serialize(listSecrets));
+            var deleteSecret = await client.CallToolAsync("delete_secret", new Dictionary<string, object?>
+            {
+                ["name"] = secretName
+            }, cancellationToken: timeout.Token);
+            Assert.NotEqual(true, deleteSecret.IsError);
+            using var deletedJson = JsonDocument.Parse(Assert.Single(deleteSecret.Content.OfType<TextContentBlock>()).Text);
+            Assert.Equal(["deleted", "name"],
+                deletedJson.RootElement.EnumerateObject().Select(property => property.Name).Order().ToArray());
+            Assert.Equal(secretName, deletedJson.RootElement.GetProperty("name").GetString());
+            Assert.True(deletedJson.RootElement.GetProperty("deleted").GetBoolean());
+            Assert.False(new WcmMcp.CredentialTools().ReadSecret(secretName).Found);
+            Assert.DoesNotContain(secretName, new WcmMcp.CredentialTools().ListSecrets());
+            Assert.DoesNotContain(generatedSecret, JsonSerializer.Serialize(deleteSecret));
+
+            var deleteMissing = await client.CallToolAsync("delete_secret", new Dictionary<string, object?>
+            {
+                ["name"] = secretName
+            }, cancellationToken: timeout.Token);
+            Assert.NotEqual(true, deleteMissing.IsError);
+            using var missingJson = JsonDocument.Parse(Assert.Single(deleteMissing.Content.OfType<TextContentBlock>()).Text);
+            Assert.False(missingJson.RootElement.GetProperty("deleted").GetBoolean());
+
+            var invalidDelete = await client.CallToolAsync("delete_secret", new Dictionary<string, object?>
+            {
+                ["name"] = ""
+            }, cancellationToken: timeout.Token);
+            Assert.True(invalidDelete.IsError);
+            Assert.DoesNotContain(generatedSecret, string.Join(Environment.NewLine, standardError));
             Assert.DoesNotContain(stored.Secret!, string.Join(Environment.NewLine, standardError));
             Assert.DoesNotContain(secret, string.Join(Environment.NewLine, standardError));
         }
@@ -95,6 +167,7 @@ public sealed class ProtocolTests
         {
             CredentialToolsTests.DeleteTestCredential(target);
             CredentialToolsTests.DeleteTestCredential(randomTarget);
+            CredentialToolsTests.DeleteTestCredential("WCM-MCP:Secret:" + secretName);
         }
     }
 }

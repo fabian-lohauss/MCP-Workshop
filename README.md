@@ -52,7 +52,7 @@ to avoid logging tool arguments and results.
 Select **Credentials** in VS Code's chat agent picker after starting the MCP
 server. The workspace agent is defined in
 [credentials.agent.md](.github/agents/credentials.agent.md) and is restricted to
-the server's list/read/write/random-create tools. Its tool identifiers expect the MCP server to be
+the server's credential and named-secret tools. Its tool identifiers expect the MCP server to be
 named `windows-credential-manager`; if your configuration uses
 `windows-credentials` as in the example above, either rename that configuration
 entry or change the agent's tool prefixes to match.
@@ -60,6 +60,9 @@ entry or change the agent's tool prefixes to match.
 Example requests:
 
 - "List the credential names without reading any secrets."
+- "Create a new secret named TEST." (No username is required.)
+- "List the secret names without reading their values."
+- "Delete the secret named TEST."
 - "Create a new Generic credential my-service with username service-user and a
   random secret. Do not display the secret."
 - "Create Generic credential WCM-MCP.InteractiveTest with username test-user and
@@ -68,8 +71,8 @@ Example requests:
   displaying the stored secret."
 - "Read WCM-MCP.InteractiveTest and show its username and secret."
 
-The agent avoids displaying plaintext unless requested. It can list names but
-cannot delete credentials because the MCP server does not expose deletion.
+The agent avoids displaying plaintext unless requested. It can delete named
+secrets, but general unprefixed credential deletion is not exposed.
 
 | Tool | Arguments | Behavior |
 |---|---|---|
@@ -77,8 +80,34 @@ cannot delete credentials because the MCP server does not expose deletion.
 | `read_credential` | `target`, optional `kind` | Returns `target`, `kind`, `found`, `userName`, and plaintext `secret`. A missing target returns `found: false` with null username and secret. Other failures are MCP tool errors. |
 | `write_credential` | `target`, `userName`, `secret`, optional `kind` | Creates or overwrites a credential. Returns `target`, `kind`, and `written: true` only after a successful Windows write; never echoes the secret. |
 | `create_random_credential` | `target`, `userName`, optional `kind` | Creates a credential with a locally generated cryptographically random 32-character secret (192 bits of entropy, alphabet `A-Z`, `a-z`, `0-9`, `-`, `_`). Rejects any existing target name, regardless of type, without reading its secret. Returns only `target`, `kind`, and `written: true`. |
+| `create_secret` | `name` | Creates a named secret with the same random generation and duplicate rejection as `create_random_credential`, without requiring a username. Returns only `name` and `written: true`. |
+| `list_secrets` | None | Returns distinct, ordinally sorted logical names in the `WCM-MCP:Secret:` namespace, with the prefix removed. Never reads or returns values. |
+| `read_secret` | `name` | Returns `name`, `found`, and plaintext `secret`, without username or storage target. Missing names return `found: false` and a null secret. Other failures are MCP tool errors. |
+| `delete_secret` | `name` | Permanently deletes only the Generic credential at the prefixed target, without reading its value. Returns `name` and `deleted: true` when removed, or `deleted: false` when missing. Other Windows failures are MCP tool errors. Marked destructive and idempotent. |
 
-Random creation and writes are serialized within one server process. Windows
+### Named secrets
+
+Named secrets are a convenience abstraction over Generic credentials, not Web
+Credentials or a separate vault. `create_secret("TEST")` stores a Generic credential
+at `WCM-MCP:Secret:TEST` with an internal username of `WCM-MCP`. Callers supply only
+the logical name; all secret operations add or remove the prefix internally.
+Names must be nonempty and contain no NUL characters. Creation rejects existing
+targets, including case-insensitive matches. Reading never falls back to an
+unprefixed target. An existing credential named `TEST` is left untouched and is
+not listed by `list_secrets`.
+
+The namespace is not proof that this server created an entry and is not a
+security boundary. Other processes under the same Windows identity can access
+or modify these entries. General credential tools remain unrestricted and can
+also access the prefixed targets by exact name. No migration of existing entries
+is performed. `delete_secret("TEST")` removes only `WCM-MCP:Secret:TEST`, never
+the unprefixed `TEST` credential or a domain-password credential with the same
+target. Deletion does not revoke or change a password at an external service.
+Updating named secrets is not exposed as a dedicated secret tool.
+`read_secret` exposes plaintext just like `read_credential`; creation and deletion
+do not return the value.
+
+Random creation, writes, and secret deletion are serialized within one server process. Windows
 Credential Manager has no atomic create-only operation: a different process
 writing the same target between the existence check and write can still race.
 Avoid concurrent writers to the same target across server instances or other apps.
@@ -109,8 +138,9 @@ Usernames must be nonempty; targets and usernames cannot contain NUL characters.
 **Only connect trusted agents and approve credential operations deliberately.**
 The server can read or overwrite credentials accessible to its Windows identity;
 there is no target allowlist or additional authorization layer. Listing exposes
-credential names, which can themselves be sensitive. It does not delete
-credentials. `write_credential` is marked destructive because
+credential names, which can themselves be sensitive. Deletion is limited to
+Generic credentials in the managed-secret namespace. `delete_secret` and
+`write_credential` are marked destructive because
 existing credentials can be overwritten; `create_random_credential` is marked
 non-destructive and non-idempotent. MCP annotations are advisory, not
 an access-control mechanism.

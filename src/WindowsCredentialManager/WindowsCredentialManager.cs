@@ -254,6 +254,17 @@ public static partial class WindowsCredentialManager
     }
 
     /// <summary>
+    /// Deletes a generic credential for the specified target.
+    /// </summary>
+    /// <param name="target">The exact Windows credential target name.</param>
+    /// <returns>True when deleted; false when no matching credential exists.</returns>
+    public static bool DeleteCredential(string target)
+    {
+        ValidateTarget(target);
+        return DeleteCredentialCore(target, NativeMethods.CRED_TYPE.GENERIC);
+    }
+
+    /// <summary>
     /// Deletes a domain-password credential for the specified target.
     /// </summary>
     /// <param name="target">The exact Windows credential target name.</param>
@@ -265,7 +276,12 @@ public static partial class WindowsCredentialManager
             throw new ArgumentException("A credential target is required.", nameof(target));
         }
 
-        if (NativeMethods.CredDelete(target, NativeMethods.CRED_TYPE.DOMAIN_PASSWORD, 0))
+        return DeleteCredentialCore(target, NativeMethods.CRED_TYPE.DOMAIN_PASSWORD);
+    }
+
+    private static bool DeleteCredentialCore(string target, NativeMethods.CRED_TYPE type)
+    {
+        if (NativeMethods.CredDelete(target, type, 0))
         {
             return true;
         }
@@ -276,6 +292,6 @@ public static partial class WindowsCredentialManager
             return false;
         }
 
-        throw new Win32Exception(errorCode, $"Failed to delete the domain-password credential for target '{target}'.");
+        throw new Win32Exception(errorCode, "Failed to delete the Windows credential.");
     }
 }
