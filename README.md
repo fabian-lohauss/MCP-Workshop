@@ -3,6 +3,8 @@
 A Windows-only C# MCP server using the included WindowsCredentialManager library.
 It runs over local stdio as the Windows user who starts it. No administrator
 rights, PowerShell process, HTTP listener, or separate credential database is needed.
+An optional SQL Server demo tool launches a WSL container with a stored password
+in the child process environment, without returning that password to the agent.
 
 ## Requirements and build
 
@@ -32,10 +34,10 @@ the absolute path if needed):
 ```json
 {
   "servers": {
-    "windows-credentials": {
+    "windows-credential-manager": {
       "type": "stdio",
       "command": "dotnet",
-      "args": ["C:\\Repos\\Microsoft\\WCM-MCP\\artifacts\\server\\WcmMcp.dll"]
+      "args": ["${workspaceFolder}\\artifacts\\server\\WcmMcp.dll"]
     }
   }
 }
@@ -44,6 +46,10 @@ the absolute path if needed):
 Use the published DLL, not `dotnet run`, so build output cannot corrupt the
 stdio protocol. Diagnostics go to stderr; MCP protocol tracing is suppressed
 to avoid logging tool arguments and results.
+The checked-in `.mcp.json` uses the `mcpServers` format for clients that support
+it, with the same server identifier. Adjust its absolute DLL path for your
+checkout; it is not the same configuration format as `.vscode/mcp.json` above.
+Run the server on the Windows host, not inside WSL or a Linux dev container.
 
 ## Tools
 
@@ -52,24 +58,19 @@ to avoid logging tool arguments and results.
 Select **Credentials** in VS Code's chat agent picker after starting the MCP
 server. The workspace agent is defined in
 [credentials.agent.md](.github/agents/credentials.agent.md) and is restricted to
-the server's credential and named-secret tools. Its tool identifiers expect the MCP server to be
-named `windows-credential-manager`; if your configuration uses
-`windows-credentials` as in the example above, either rename that configuration
-entry or change the agent's tool prefixes to match.
+the named-secret tools and the fixed SQL Server demo tool. Use the server
+identifier `windows-credential-manager` so its tool identifiers match. General
+credential tools remain exposed by the server, but are not enabled for this
+workshop agent. Agent tool selection is not server-side access control.
 
 Example requests:
 
-- "List the credential names without reading any secrets."
 - "Create a new secret named TEST." (No username is required.)
 - "List the secret names without reading their values."
+- "Read the disposable secret TEST." (Puts plaintext in agent context.)
 - "Delete the secret named TEST."
-- "Create a new Generic credential my-service with username service-user and a
-  random secret. Do not display the secret."
-- "Create Generic credential WCM-MCP.InteractiveTest with username test-user and
-  secret dummy-password-123. Overwriting that target is authorized."
-- "Verify that WCM-MCP.InteractiveTest contains dummy-password-123 without
-  displaying the stored secret."
-- "Read WCM-MCP.InteractiveTest and show its username and secret."
+- "Start the disposable SQL Server demo using secret workshop.sql. I accept
+  the SQL Server EULA. Do not read the password into chat."
 
 The agent avoids displaying plaintext unless requested. It can delete named
 secrets, but general unprefixed credential deletion is not exposed.
@@ -79,11 +80,113 @@ secrets, but general unprefixed credential deletion is not exposed.
 | `list_credentials` | None | Returns a JSON array of distinct, ordinally sorted exact credential target names visible to the current user, or `[]` if none exist. No usernames or secrets are returned. Windows failures are MCP tool errors. |
 | `read_credential` | `target`, optional `kind` | Returns `target`, `kind`, `found`, `userName`, and plaintext `secret`. A missing target returns `found: false` with null username and secret. Other failures are MCP tool errors. |
 | `write_credential` | `target`, `userName`, `secret`, optional `kind` | Creates or overwrites a credential. Returns `target`, `kind`, and `written: true` only after a successful Windows write; never echoes the secret. |
-| `create_random_credential` | `target`, `userName`, optional `kind` | Creates a credential with a locally generated cryptographically random 32-character secret (192 bits of entropy, alphabet `A-Z`, `a-z`, `0-9`, `-`, `_`). Rejects any existing target name, regardless of type, without reading its secret. Returns only `target`, `kind`, and `written: true`. |
+| `create_random_credential` | `target`, `userName`, optional `kind` | Creates a credential with a locally generated cryptographically random 32-character secret (approximately 192 bits of entropy, alphabet `A-Z`, `a-z`, `0-9`, `-`, `_`). Generation retries until uppercase, lowercase, and digits are all present, satisfying the SQL demo's character-category requirement. Rejects any existing target name, regardless of type, without reading its secret. Returns only `target`, `kind`, and `written: true`. |
 | `create_secret` | `name` | Creates a named secret with the same random generation and duplicate rejection as `create_random_credential`, without requiring a username. Returns only `name` and `written: true`. |
 | `list_secrets` | None | Returns distinct, ordinally sorted logical names in the `WCM-MCP:Secret:` namespace, with the prefix removed. Never reads or returns values. |
 | `read_secret` | `name` | Returns `name`, `found`, and plaintext `secret`, without username or storage target. Missing names return `found: false` and a null secret. Other failures are MCP tool errors. |
 | `delete_secret` | `name` | Permanently deletes only the Generic credential at the prefixed target, without reading its value. Returns `name` and `deleted: true` when removed, or `deleted: false` when missing. Other Windows failures are MCP tool errors. Marked destructive and idempotent. |
+| `start_sql_container` | `name` | Reads the named secret internally and launches the fixed local SQL Server demo with `wslc.exe`. Returns only `containerName`, `host`, and `port`. No password or raw CLI output is returned. Success confirms the detached launch, not database readiness. Requires separate approval to run a WSL container and accept the SQL Server EULA. |
+
+## Local SQL Server demo
+
+This is a fixed example, not a general container launcher. Install
+[WSL containers](https://learn.microsoft.com/en-us/windows/wsl/wsl-container)
+(WSL 2.9.3 or newer) on x64 Windows. Confirm `wsl --version` and `wslc version`
+before the workshop. Docker Desktop is not required. The tool uses the local
+`wslc.exe` CLI from PATH. No command, image, container name, port, or executable
+path can be supplied by the agent. Only run a trusted WSL installation.
+
+1. Build, test, publish, and connect using the commands above.
+2. Select the **Credentials** agent and request:
+   "Create a secret named workshop.sql. Do not read it back."
+3. Request:
+   "Start the disposable SQL Server demo using workshop.sql. I accept the SQL
+   Server EULA. Do not read its value."
+4. The tool runs the equivalent of the following command. The password is set
+   only in the wslc child environment, not this terminal, the MCP server's
+   process environment, a file, or the command arguments:
+
+   ```powershell
+   wslc run --detach --rm `
+       --name wcm-mcp-sql `
+       --publish 127.0.0.1:1433:1433 `
+       --env ACCEPT_EULA=Y --env MSSQL_PID=Developer `
+       --env MSSQL_SA_PASSWORD `
+       mcr.microsoft.com/mssql/server:2022-latest
+   ```
+
+The official image already contains SQL Server; no custom Dockerfile is needed.
+The `2022-latest` tag can change and a missing image is downloaded automatically.
+Pre-pull and rehearse with the same image before the workshop. Do not treat this
+tag as a reproducible production dependency.
+
+### Readiness and cleanup
+
+The tool returns after wslc accepts the detached launch. SQL initialization
+continues afterward. To check readiness without printing the password, run this
+fixed command yourself in PowerShell (retry after a few seconds if SQL is starting):
+
+```powershell
+wslc exec wcm-mcp-sql `
+    /bin/bash -c 'export SQLCMDPASSWORD="$MSSQL_SA_PASSWORD"; exec /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -Q "SELECT 1"'
+```
+
+`-C` trusts the demo server's self-signed certificate; this is a local-development
+choice, not production certificate guidance.
+
+Stop and remove only the demo container:
+
+```powershell
+wslc container stop wcm-mcp-sql
+```
+
+The tool uses `--rm` and no persistent volume, so stopping the container discards
+its database data. It never replaces an existing container. Port or name
+conflicts are errors; inspect your environment instead of retrying blindly.
+Launch has a five-minute timeout. Cancelling or timing out stops the wslc CLI,
+but the container service may still create a container. Check the exact demo container:
+
+```powershell
+wslc container list --all --filter name=^/wcm-mcp-sql$
+```
+
+After stopping it, ask the agent to delete `workshop.sql`. Deleting the stored
+secret alone does not stop SQL or change its administrator password.
+
+### Delivery boundaries
+
+The generated password stays out of MCP arguments/results and agent context
+unless a separate read is requested. WSL receives it as a container environment
+variable. Users with container access can retrieve it through inspection; processes
+inside the container can access it, and diagnostics can accidentally expose it.
+Do not inspect environment configuration or print container logs into chat.
+Raw wslc stdout/stderr is discarded on both success and failure; the tool returns
+the fixed container name and endpoint only after a zero exit code. Failures still
+report an explicit tool error.
+
+Use disposable development secrets only. The API-container extension is not
+implemented here: create a separate restricted database login for an API rather
+than sharing `sa`. Changing Credential Manager does not rotate a running SQL
+login. File-mounted secrets or a production vault can be considered separately
+when their additional lifecycle management is justified.
+
+## One-hour hands-on session
+
+Before the session, verify Windows/.NET/feed access, MCP client permissions,
+WSL containers on x64 Windows, free localhost port 1433, and enough memory
+for SQL Server. Pre-pull the image and publish the server. Use only disposable
+secrets and prepare a working reference environment.
+
+| Time | Activity |
+|---|---|
+| 0-10 min | Explain host, MCP client/server, stdio, discovery, schemas, and tool calls. Walk through `Program.cs` and one tool. |
+| 10-20 min | Connect the server and inspect the actual tool list and one successful call. |
+| 20-35 min | Create/list a dedicated secret, observe duplicate rejection, and explicitly read a disposable secret after explaining context exposure. |
+| 35-55 min | Create a fresh SQL secret without reading it, launch SQL with the tool, and run the readiness query above. Contrast passing a name with passing plaintext. |
+| 55-60 min | Stop the demo container, delete the workshop secrets, and recap identity, container access, and plaintext-read boundaries. |
+
+The coding extension and API container are optional follow-ups, not prerequisites
+for completing the hour.
 
 ### Named secrets
 

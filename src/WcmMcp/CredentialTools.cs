@@ -200,8 +200,15 @@ public sealed class CredentialTools
                 throw new McpException("The credential target already exists; it was not changed.");
             }
 
-            var secret = RandomNumberGenerator.GetString(
-                "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_", 32);
+            string secret;
+            do
+            {
+                secret = RandomNumberGenerator.GetString(
+                    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_", 32);
+            }
+            while (!secret.Any(char.IsAsciiLetterUpper)
+                || !secret.Any(char.IsAsciiLetterLower)
+                || !secret.Any(char.IsAsciiDigit));
             return WriteCredential(target, userName, secret, kind);
         }
     }

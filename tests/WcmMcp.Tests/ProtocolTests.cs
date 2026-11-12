@@ -27,8 +27,19 @@ public sealed class ProtocolTests
         await using var client = await McpClient.CreateAsync(transport, cancellationToken: timeout.Token);
         var tools = await client.ListToolsAsync(cancellationToken: timeout.Token);
         Assert.Equal(["create_random_credential", "create_secret", "delete_secret", "list_credentials", "list_secrets",
-                "read_credential", "read_secret", "write_credential"],
+                "read_credential", "read_secret", "start_sql_container", "write_credential"],
             tools.Select(tool => tool.Name).Order().ToArray());
+        var sqlTool = Assert.Single(tools, tool => tool.Name == "start_sql_container");
+        Assert.Equal(["name"],
+            sqlTool.JsonSchema.GetProperty("properties").EnumerateObject()
+                .Select(property => property.Name).ToArray());
+        Assert.False(sqlTool.ProtocolTool.Annotations?.IdempotentHint);
+        Assert.True(sqlTool.ProtocolTool.Annotations?.OpenWorldHint);
+        var missingSqlSecret = await client.CallToolAsync("start_sql_container", new Dictionary<string, object?>
+        {
+            ["name"] = $"WCM-MCP.Tests:{Guid.NewGuid():N}"
+        }, cancellationToken: timeout.Token);
+        Assert.True(missingSqlSecret.IsError);
         var createSecretTool = Assert.Single(tools, tool => tool.Name == "create_secret");
         Assert.Equal(["name"],
             createSecretTool.JsonSchema.GetProperty("properties").EnumerateObject()

@@ -17,7 +17,8 @@ builder.Logging.AddConsole(options => options.LogToStandardErrorThreshold = LogL
 builder.Logging.AddFilter("ModelContextProtocol", LogLevel.Warning);
 builder.Services.AddMcpServer()
     .WithStdioServerTransport()
-    .WithTools<CredentialTools>();
+    .WithTools<CredentialTools>()
+    .WithTools<SqlContainerTools>();
 
 await builder.Build().RunAsync();
 return 0;

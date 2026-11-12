@@ -12,4 +12,7 @@
     <ProjectReference Include="..\WindowsCredentialManager\WindowsCredentialManager.csproj"
                       AdditionalProperties="TargetFramework=net8.0;SkipModuleStaging=true" />
   </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="WcmMcp.Tests" />
+  </ItemGroup>
 </Project>

@@ -1,6 +1,6 @@
 {
 	"mcpServers": {
-		"windows credential manager": {
+		"windows-credential-manager": {
 			"type": "stdio",
 			"command": "dotnet",
 			"args": [

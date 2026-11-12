@@ -70,6 +70,9 @@ public sealed class CredentialToolsTests
             var read = tools.ReadCredential(target);
             Assert.Equal("random-user", read.UserName);
             Assert.Matches("^[A-Za-z0-9_-]{32}$", read.Secret!);
+            Assert.Contains(read.Secret!, char.IsAsciiLetterUpper);
+            Assert.Contains(read.Secret!, char.IsAsciiLetterLower);
+            Assert.Contains(read.Secret!, char.IsAsciiDigit);
 
             Assert.True(tools.CreateRandomCredential(otherTarget, "other-user").Written);
             Assert.NotEqual(read.Secret, tools.ReadCredential(otherTarget).Secret);
