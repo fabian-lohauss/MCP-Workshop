@@ -3,8 +3,9 @@
 A Windows-only C# MCP server using the included WindowsCredentialManager library.
 It runs over local stdio as the Windows user who starts it. No administrator
 rights, PowerShell process, HTTP listener, or separate credential database is needed.
-An optional SQL Server demo tool launches a WSL container with a stored password
-in the child process environment, without returning that password to the agent.
+The generic container tool launches local WSL container images with named secrets
+in the child process environment, without returning their values to the agent.
+Application knowledge, including SQL Server configuration, lives in the agent.
 
 ## Requirements and build
 
@@ -58,7 +59,7 @@ Run the server on the Windows host, not inside WSL or a Linux dev container.
 Select **Credentials** in VS Code's chat agent picker after starting the MCP
 server. The workspace agent is defined in
 [credentials.agent.md](.github/agents/credentials.agent.md) and is restricted to
-the named-secret tools and the fixed SQL Server demo tool. Use the server
+the named-secret tools and the generic container launch tool. Use the server
 identifier `windows-credential-manager` so its tool identifiers match. General
 credential tools remain exposed by the server, but are not enabled for this
 workshop agent. Agent tool selection is not server-side access control.
@@ -85,29 +86,72 @@ secrets, but general unprefixed credential deletion is not exposed.
 | `list_secrets` | None | Returns distinct, ordinally sorted logical names in the `WCM-MCP:Secret:` namespace, with the prefix removed. Never reads or returns values. |
 | `read_secret` | `name` | Returns `name`, `found`, and plaintext `secret`, without username or storage target. Missing names return `found: false` and a null secret. Other failures are MCP tool errors. |
 | `delete_secret` | `name` | Permanently deletes only the Generic credential at the prefixed target, without reading its value. Returns `name` and `deleted: true` when removed, or `deleted: false` when missing. Other Windows failures are MCP tool errors. Marked destructive and idempotent. |
-| `start_sql_container` | `name` | Reads the named secret internally and launches the fixed local SQL Server demo with `wslc.exe`. Returns only `containerName`, `host`, and `port`. No password or raw CLI output is returned. Success confirms the detached launch, not database readiness. Requires separate approval to run a WSL container and accept the SQL Server EULA. |
+| `start_container` | `image`, `name`, optional `ports`, `environment`, `secretEnvironment` | Starts a local, already available image with `wslc.exe`. Maps logical secret names to container environment variables internally. Returns only `containerName`, `host`, and `ports`. No secret values or raw CLI output are returned. Success confirms detached launch, not application readiness. |
+
+## Generic container delivery
+
+Install
+[WSL containers](https://learn.microsoft.com/en-us/windows/wsl/wsl-container)
+(WSL 2.9.3 or newer). Confirm `wsl --version` and `wslc version`
+before the workshop. Docker Desktop is not required. The tool uses the local
+`wslc.exe` CLI from PATH. Only run a trusted WSL installation.
+
+The agent supplies a reviewed image reference, a new container name, optional
+TCP ports, ordinary environment values, and secret-name mappings. Environment
+names must be portable identifiers and cannot overlap between mappings (including
+case variants, because the Windows child environment is case-insensitive).
+NUL-containing secrets cannot be delivered as environment variables. Other
+application-specific requirements are the caller's responsibility.
+
+**Approving an image approves a recipient for every mapped secret.** Images
+can transmit their environment over the network. The server has no image allowlist;
+agent guidance and client approvals are not server-side authorization.
+
+Ports bind only to `127.0.0.1`. The tool does not support arbitrary commands,
+entrypoints, extra flags, host mounts, privileged mode, persistent volumes, or
+replacement of existing containers. It always uses `--detach --rm --pull never`.
+An image must already exist locally: pre-pull it or build a reviewed Dockerfile
+with `wslc build -t local-api:demo .` separately. Dockerfiles are built, not started;
+never pass runtime secrets through build arguments or bake them into image layers.
+Image pulls are separate so their progress is visible and a download does not
+silently block a secret-delivery call.
 
 ## Local SQL Server demo
 
-This is a fixed example, not a general container launcher. Install
-[WSL containers](https://learn.microsoft.com/en-us/windows/wsl/wsl-container)
-(WSL 2.9.3 or newer) on x64 Windows. Confirm `wsl --version` and `wslc version`
-before the workshop. Docker Desktop is not required. The tool uses the local
-`wslc.exe` CLI from PATH. No command, image, container name, port, or executable
-path can be supplied by the agent. Only run a trusted WSL installation.
+SQL configuration below is an example, not logic inside the MCP server. The
+Credentials agent knows which environment variables SQL requires.
+SQL Server's image requires x64 Windows for this local workflow.
 
 1. Build, test, publish, and connect using the commands above.
-2. Select the **Credentials** agent and request:
+2. Pre-pull the demo image in PowerShell, with download progress visible:
+
+   ```powershell
+   wslc pull mcr.microsoft.com/mssql/server:2022-latest
+   ```
+
+3. Select the **Credentials** agent and request:
    "Create a secret named workshop.sql. Do not read it back."
-3. Request:
-   "Start the disposable SQL Server demo using workshop.sql. I accept the SQL
-   Server EULA. Do not read its value."
-4. The tool runs the equivalent of the following command. The password is set
+4. Approve the image, name, ports, and mappings below, then request the launch:
+   "Start the SQL demo as wcm-mcp-sql using workshop.sql, with the README image
+   and localhost port 1433. I accept the SQL Server EULA. Do not read its value."
+   The agent calls `start_container` with:
+
+   ```json
+   {
+     "image": "mcr.microsoft.com/mssql/server:2022-latest",
+     "name": "wcm-mcp-sql",
+     "ports": [{"hostPort": 1433, "containerPort": 1433}],
+     "environment": {"ACCEPT_EULA": "Y", "MSSQL_PID": "Developer"},
+     "secretEnvironment": {"MSSQL_SA_PASSWORD": "workshop.sql"}
+   }
+   ```
+
+5. The tool runs the equivalent of the following command. The password is set
    only in the wslc child environment, not this terminal, the MCP server's
    process environment, a file, or the command arguments:
 
    ```powershell
-   wslc run --detach --rm `
+   wslc run --detach --rm --pull never `
        --name wcm-mcp-sql `
        --publish 127.0.0.1:1433:1433 `
        --env ACCEPT_EULA=Y --env MSSQL_PID=Developer `
@@ -116,7 +160,7 @@ path can be supplied by the agent. Only run a trusted WSL installation.
    ```
 
 The official image already contains SQL Server; no custom Dockerfile is needed.
-The `2022-latest` tag can change and a missing image is downloaded automatically.
+The `2022-latest` tag can change; a missing image causes a launch error.
 Pre-pull and rehearse with the same image before the workshop. Do not treat this
 tag as a reproducible production dependency.
 
@@ -161,7 +205,7 @@ variable. Users with container access can retrieve it through inspection; proces
 inside the container can access it, and diagnostics can accidentally expose it.
 Do not inspect environment configuration or print container logs into chat.
 Raw wslc stdout/stderr is discarded on both success and failure; the tool returns
-the fixed container name and endpoint only after a zero exit code. Failures still
+the supplied container name and localhost port mappings only after a zero exit code. Failures still
 report an explicit tool error.
 
 Use disposable development secrets only. The API-container extension is not

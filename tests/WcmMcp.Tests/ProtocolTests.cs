@@ -27,19 +27,24 @@ public sealed class ProtocolTests
         await using var client = await McpClient.CreateAsync(transport, cancellationToken: timeout.Token);
         var tools = await client.ListToolsAsync(cancellationToken: timeout.Token);
         Assert.Equal(["create_random_credential", "create_secret", "delete_secret", "list_credentials", "list_secrets",
-                "read_credential", "read_secret", "start_sql_container", "write_credential"],
+                "read_credential", "read_secret", "start_container", "write_credential"],
             tools.Select(tool => tool.Name).Order().ToArray());
-        var sqlTool = Assert.Single(tools, tool => tool.Name == "start_sql_container");
-        Assert.Equal(["name"],
-            sqlTool.JsonSchema.GetProperty("properties").EnumerateObject()
-                .Select(property => property.Name).ToArray());
-        Assert.False(sqlTool.ProtocolTool.Annotations?.IdempotentHint);
-        Assert.True(sqlTool.ProtocolTool.Annotations?.OpenWorldHint);
-        var missingSqlSecret = await client.CallToolAsync("start_sql_container", new Dictionary<string, object?>
+        var containerTool = Assert.Single(tools, tool => tool.Name == "start_container");
+        Assert.Equal(["environment", "image", "name", "ports", "secretEnvironment"],
+            containerTool.JsonSchema.GetProperty("properties").EnumerateObject()
+                .Select(property => property.Name).Order().ToArray());
+        Assert.False(containerTool.ProtocolTool.Annotations?.IdempotentHint);
+        Assert.True(containerTool.ProtocolTool.Annotations?.OpenWorldHint);
+        var missingSecret = await client.CallToolAsync("start_container", new Dictionary<string, object?>
         {
-            ["name"] = $"WCM-MCP.Tests:{Guid.NewGuid():N}"
+            ["image"] = "local-api:demo",
+            ["name"] = $"wcm-mcp-tests-{Guid.NewGuid():N}",
+            ["secretEnvironment"] = new Dictionary<string, string>
+            {
+                ["APP_TOKEN"] = $"WCM-MCP.Tests:{Guid.NewGuid():N}"
+            }
         }, cancellationToken: timeout.Token);
-        Assert.True(missingSqlSecret.IsError);
+        Assert.True(missingSecret.IsError);
         var createSecretTool = Assert.Single(tools, tool => tool.Name == "create_secret");
         Assert.Equal(["name"],
             createSecretTool.JsonSchema.GetProperty("properties").EnumerateObject()

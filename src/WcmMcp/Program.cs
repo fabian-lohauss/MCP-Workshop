@@ -18,7 +18,7 @@ builder.Logging.AddFilter("ModelContextProtocol", LogLevel.Warning);
 builder.Services.AddMcpServer()
     .WithStdioServerTransport()
     .WithTools<CredentialTools>()
-    .WithTools<SqlContainerTools>();
+    .WithTools<ContainerTools>();
 
 await builder.Build().RunAsync();
 return 0;
