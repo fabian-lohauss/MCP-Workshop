@@ -10,6 +10,7 @@
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="18.0.1" />
     <PackageReference Include="xunit" Version="2.9.3" />
     <PackageReference Include="xunit.runner.visualstudio" Version="3.1.5" PrivateAssets="all" />
+    <ProjectReference Include="..\..\src\HelloMcp\HelloMcp.csproj" />
     <ProjectReference Include="..\..\src\WcmMcp\WcmMcp.csproj" />
     <ProjectReference Include="..\..\src\WindowsCredentialManager\WindowsCredentialManager.csproj"
                       AdditionalProperties="TargetFramework=net8.0;SkipModuleStaging=true" />

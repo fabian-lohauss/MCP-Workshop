@@ -1,4 +1,7 @@
-# WCM-MCP
+---
+title: WCM-MCP
+description: Introductory C# MCP servers for greetings and Windows development secrets.
+---
 
 A Windows-only C# MCP server using the included WindowsCredentialManager library.
 It runs over local stdio as the Windows user who starts it. No administrator
@@ -6,6 +9,103 @@ rights, PowerShell process, HTTP listener, or separate credential database is ne
 The generic container tool launches local WSL container images with named secrets
 in the child process environment, without returning their values to the agent.
 Application knowledge, including SQL Server configuration, lives in the agent.
+
+## Hello World introduction
+
+Start with [HelloMcp](src/HelloMcp/HelloMcp.csproj), a separate stdio server with
+one `hello` tool. It requires the .NET 10 SDK and the same internal package-feed
+access described below, but no Windows credentials, WSL, containers, or AI model.
+Unlike the credential server, this project does not require Windows.
+
+From the repository root, publish it:
+
+```powershell
+dotnet publish .\src\HelloMcp\HelloMcp.csproj -c Release -o .\artifacts\hello
+```
+
+Walk through [Program.cs](src/HelloMcp/Program.cs) for transport and tool
+registration, then [HelloTools.cs](src/HelloMcp/HelloTools.cs) for the tool name,
+descriptions, parameter, return value, and validation. Blank or whitespace-only
+names throw `McpException`, which the SDK reports as a tool result with
+`isError: true`. The server stays running.
+
+### Call Hello World from a terminal
+
+Start the published server in PowerShell:
+
+```powershell
+dotnet .\artifacts\hello\HelloMcp.dll
+```
+
+The server waits for JSON-RPC on stdin; it is not a command prompt. Paste each
+message below as one line and press Enter. Wait for each request's response
+before proceeding. Responses go to stdout; diagnostics go to stderr and may
+appear alongside them in the terminal.
+
+Initialize the connection:
+
+```json
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"terminal-demo","version":"1.0"}}}
+```
+
+Acknowledge initialization. This notification has no response:
+
+```json
+{"jsonrpc":"2.0","method":"notifications/initialized"}
+```
+
+Discover the tool and its input schema:
+
+```json
+{"jsonrpc":"2.0","id":2,"method":"tools/list"}
+```
+
+Call the tool successfully:
+
+```json
+{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"hello","arguments":{"name":"Ada"}}}
+```
+
+Submit a blank name and inspect the tool error:
+
+```json
+{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"hello","arguments":{"name":""}}}
+```
+
+Call again to show that a tool error does not crash the server:
+
+```json
+{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"hello","arguments":{"name":"Grace"}}}
+```
+
+The successful results contain `Hello, Ada!` and `Hello, Grace!`. The invalid
+call contains `A nonblank name is required.` and `isError: true` inside
+`result`, rather than a top-level JSON-RPC `error`. Press Ctrl+C to stop.
+
+### Connect Hello World from VS Code
+
+Add this entry to your workspace's `.vscode/mcp.json`, preserving any existing
+server entries:
+
+```json
+{
+  "servers": {
+    "hello-world": {
+      "type": "stdio",
+      "command": "dotnet",
+      "args": ["${workspaceFolder}\\artifacts\\hello\\HelloMcp.dll"]
+    }
+  }
+}
+```
+
+Start the server through VS Code and enable its `hello` tool in chat. Request
+"Use the hello tool to greet Ada." Use the terminal for a predictable blank-name
+failure; the model may avoid submitting invalid input. The Credentials agent
+does not enable this tool. Use a chat mode that allows you to select it.
+
+The credential server uses the same registration and validation pattern, but
+its tools perform Windows operations instead of returning greetings.
 
 ## Requirements and build
 
@@ -223,7 +323,7 @@ secrets and prepare a working reference environment.
 
 | Time | Activity |
 |---|---|
-| 0-10 min | Explain host, MCP client/server, stdio, discovery, schemas, and tool calls. Walk through `Program.cs` and one tool. |
+| 0-10 min | Use Hello World to explain host, MCP client/server, stdio, discovery, schemas, successful calls, and tool errors. Walk through its `Program.cs` and `HelloTools.cs`. |
 | 10-20 min | Connect the server and inspect the actual tool list and one successful call. |
 | 20-35 min | Create/list a dedicated secret, observe duplicate rejection, and explicitly read a disposable secret after explaining context exposure. |
 | 35-55 min | Create a fresh SQL secret without reading it, launch SQL with the tool, and run the readiness query above. Contrast passing a name with passing plaintext. |
