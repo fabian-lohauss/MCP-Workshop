@@ -9,6 +9,98 @@ namespace WcmMcp.Tests;
 public sealed class ProtocolTests
 {
     [Fact]
+    public async Task SchemaValidationRejectsInvalidArgumentsWithoutSideEffectsOrSecretDisclosure()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+        var standardError = new ConcurrentQueue<string>();
+        var transport = new StdioClientTransport(new()
+        {
+            Name = "WCM-MCP schema validation test",
+            Command = Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet",
+            StandardErrorLines = standardError.Enqueue,
+            Arguments = [
+                "exec", "--runtimeconfig", Path.ChangeExtension(typeof(ProtocolTests).Assembly.Location, ".runtimeconfig.json"),
+                typeof(WcmMcp.CredentialTools).Assembly.Location
+            ]
+        });
+        await using var client = await McpClient.CreateAsync(transport, cancellationToken: timeout.Token);
+        var target = $"WCM-MCP.Tests:{Guid.NewGuid():N}";
+        const string sensitiveValue = "disposable-value-must-not-appear";
+        var cases = new (string Tool, Dictionary<string, object?> Arguments, string Keyword)[]
+        {
+            ("create_secret", new() { ["name"] = 2 }, "type"),
+            ("create_secret", new(), "required"),
+            ("create_secret", new() { ["name"] = null }, "type"),
+            ("write_credential", new()
+            {
+                ["target"] = target, ["userName"] = "test-user",
+                ["secret"] = new[] { sensitiveValue }
+            }, "type"),
+            ("write_credential", new()
+            {
+                ["target"] = target, ["userName"] = "test-user",
+                ["secret"] = sensitiveValue, ["kind"] = sensitiveValue
+            }, "enum"),
+            ("start_container", new()
+            {
+                ["image"] = "local-api:demo", ["name"] = "schema-validation-demo",
+                ["ports"] = new[] { new { hostPort = sensitiveValue, containerPort = 1433 } }
+            }, "type"),
+            ("start_container", new()
+            {
+                ["image"] = "local-api:demo", ["name"] = "schema-validation-demo",
+                ["environment"] = new Dictionary<string, object?> { [sensitiveValue] = 2 }
+            }, "type")
+        };
+        try
+        {
+            foreach (var testCase in cases)
+            {
+                var invalid = await client.CallToolAsync(testCase.Tool, testCase.Arguments,
+                    cancellationToken: timeout.Token);
+                Assert.True(invalid.IsError);
+                var text = Assert.Single(invalid.Content.OfType<TextContentBlock>()).Text;
+                Assert.Contains("Tool arguments do not match the input schema.", text);
+                Assert.Contains($"failed '{testCase.Keyword}'", text);
+                Assert.DoesNotContain(sensitiveValue, JsonSerializer.Serialize(invalid));
+                Assert.DoesNotContain(target, JsonSerializer.Serialize(invalid));
+            }
+            Assert.False(new WcmMcp.CredentialTools().ReadCredential(target).Found);
+
+            var missing = await client.CallToolAsync("read_credential", new Dictionary<string, object?>
+            {
+                ["target"] = target
+            }, cancellationToken: timeout.Token);
+            Assert.NotEqual(true, missing.IsError);
+            using var missingJson = JsonDocument.Parse(Assert.Single(missing.Content.OfType<TextContentBlock>()).Text);
+            Assert.False(missingJson.RootElement.GetProperty("found").GetBoolean());
+
+            var optionalNulls = await client.CallToolAsync("start_container", new Dictionary<string, object?>
+            {
+                ["image"] = "local-api:demo", ["name"] = "schema-validation-demo",
+                ["ports"] = null, ["environment"] = null,
+                ["secretEnvironment"] = new Dictionary<string, string> { ["APP_TOKEN"] = target }
+            }, cancellationToken: timeout.Token);
+            Assert.True(optionalNulls.IsError);
+            var optionalText = Assert.Single(optionalNulls.Content.OfType<TextContentBlock>()).Text;
+            Assert.DoesNotContain("Tool arguments do not match the input schema.", optionalText);
+            Assert.Contains("secret", optionalText, StringComparison.OrdinalIgnoreCase);
+
+            var list = await client.CallToolAsync("list_secrets", cancellationToken: timeout.Token);
+            Assert.NotEqual(true, list.IsError);
+
+            var diagnostics = string.Join(Environment.NewLine, standardError);
+            Assert.DoesNotContain(sensitiveValue, diagnostics);
+            Assert.DoesNotContain(target, diagnostics);
+            Assert.DoesNotContain("JsonException", diagnostics);
+        }
+        finally
+        {
+            CredentialToolsTests.DeleteTestCredential(target);
+        }
+    }
+
+    [Fact]
     public async Task StdioServerExposesToolsAndRoundTripsSecrets()
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(45));

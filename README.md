@@ -107,6 +107,27 @@ does not enable this tool. Use a chat mode that allows you to select it.
 The credential server uses the same registration and validation pattern, but
 its tools perform Windows operations instead of returning greetings.
 
+### Credential-server input validation
+
+The WCM server adds `.WithToolInputValidation()` after tool registration.
+[ToolInputValidationFilter.cs](src/WcmMcp/ToolInputValidationFilter.cs) uses
+JsonSchema.Net to validate arguments against the matched tool's advertised
+input schema before the SDK binds parameters or executes the tool. Compiled
+schemas are reused per registered tool. Omitted arguments are validated as an
+empty object, preserving optional parameters and their defaults.
+
+Wrong JSON types, missing required arguments, invalid enum values, and invalid
+nested inputs return `isError: true` without performing credential operations
+or launching a container. Errors identify schema locations and violated keywords;
+they never include supplied values, instance paths, dictionary keys, or raw
+validator messages. Inspect `tools/list` for the expected types and required fields.
+Unknown tools and unexpected execution failures retain the SDK's error handling.
+
+Tool methods still enforce business rules such as nonblank names, duplicate
+targets, and port ranges. Hello World stays unfiltered so you can contrast SDK
+parameter-binding errors with tool validation in the introductory session.
+The filter class can be explored separately in a follow-up session.
+
 ## Requirements and build
 
 - Windows and the .NET 10 SDK.
@@ -267,16 +288,35 @@ tag as a reproducible production dependency.
 ### Readiness and cleanup
 
 The tool returns after wslc accepts the detached launch. SQL initialization
-continues afterward. To check readiness without printing the password, run this
-fixed command yourself in PowerShell (retry after a few seconds if SQL is starting):
+continues afterward. From the repository root, run the readiness script with
+Windows PowerShell 5.1 or PowerShell 7 (retry after a few seconds if SQL is starting):
 
 ```powershell
-wslc exec wcm-mcp-sql `
-    /bin/bash -c 'export SQLCMDPASSWORD="$MSSQL_SA_PASSWORD"; exec /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -Q "SELECT 1"'
+powershell -NoProfile -File .\scripts\Test-SqlReadiness.ps1 `
+    -SecretName workshop.sql -Port 1433
 ```
 
-`-C` trusts the demo server's self-signed certificate; this is a local-development
-choice, not production certificate guidance.
+[Test-SqlReadiness.ps1](scripts/Test-SqlReadiness.ps1) imports the included
+WindowsCredentialManager module and uses `Get-WindowsCredential -Target` to read
+the exact `WCM-MCP:Secret:workshop.sql` credential. `-Target` does not add a prefix;
+the existing `-Name` parameter still adds `ps:` for legacy module credentials.
+Use the same Windows user that created the secret.
+
+The script uses the built-in .NET SQL client to connect directly to
+`tcp:127.0.0.1,1433` as `sa`. Supply your published host port with `-Port` if it is
+different. `SqlCredential` accepts the retrieved `SecureString`; the script
+does not convert it to plaintext or put it in a connection string, command
+arguments, files, or environment variables. No `wslc exec` or local `sqlcmd`
+installation is needed.
+
+The script executes `SELECT 1` and reports readiness only when it returns `1`.
+Missing secrets, SQL failures, and unexpected query results are explicit errors.
+SQL errors expose only their numeric code, not raw server messages. Login and
+query timeouts are five seconds. Connections, commands, and the retrieved
+SecureString are disposed afterward; connection pooling is disabled.
+The connection is encrypted with `TrustServerCertificate=True` for the demo's
+self-signed certificate. This is a local-development choice, not production
+certificate guidance.
 
 Stop and remove only the demo container:
 
@@ -326,7 +366,7 @@ secrets and prepare a working reference environment.
 | 0-10 min | Use Hello World to explain host, MCP client/server, stdio, discovery, schemas, successful calls, and tool errors. Walk through its `Program.cs` and `HelloTools.cs`. |
 | 10-20 min | Connect the server and inspect the actual tool list and one successful call. |
 | 20-35 min | Create/list a dedicated secret, observe duplicate rejection, and explicitly read a disposable secret after explaining context exposure. |
-| 35-55 min | Create a fresh SQL secret without reading it, launch SQL with the tool, and run the readiness query above. Contrast passing a name with passing plaintext. |
+| 35-55 min | Create a fresh SQL secret without reading it, launch SQL with the tool, and run the readiness script above. Contrast passing a name with passing plaintext. |
 | 55-60 min | Stop the demo container, delete the workshop secrets, and recap identity, container access, and plaintext-read boundaries. |
 
 The coding extension and API container are optional follow-ups, not prerequisites

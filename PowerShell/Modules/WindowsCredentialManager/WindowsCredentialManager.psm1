@@ -78,26 +78,37 @@ else {
 }
 
 function Get-WindowsCredential {
-    [CmdletBinding()]
+    [CmdletBinding(DefaultParameterSetName = 'Name')]
     param (
-        [Parameter(Position = 0, Mandatory = $true)]
+        [Parameter(Position = 0, Mandatory = $true, ParameterSetName = 'Name')]
         [string]$Name,
+        [Parameter(Mandatory = $true, ParameterSetName = 'Target')]
+        [ValidateNotNullOrEmpty()]
+        [string]$Target,
         [switch]$AsPlainText
     )
-    if (-not $Name.StartsWith('ps:')) { $Name = 'ps:' + $Name }
+    $credentialTarget = if ($PSCmdlet.ParameterSetName -eq 'Target') {
+        $Target
+    }
+    elseif ($Name.StartsWith('ps:')) {
+        $Name
+    }
+    else {
+        'ps:' + $Name
+    }
 
-    Write-Verbose "Invoking ReadCredential for '$Name'"
-    $secureCredential = [WindowsCredentialManager]::ReadCredential($Name)
+    Write-Verbose "Invoking ReadCredential for '$credentialTarget'"
+    $secureCredential = [WindowsCredentialManager]::ReadCredential($credentialTarget)
 
     if ($null -eq $secureCredential) {
-        Write-Verbose "No secret found for '$Name'"
+        Write-Verbose "No secret found for '$credentialTarget'"
         return $null
     }
 
-    Write-Verbose "Retrieved secret for '$Name'"
+    Write-Verbose "Retrieved secret for '$credentialTarget'"
 
     if ($AsPlainText) {
-        Write-Verbose "Returning plain text password for '$Name'"
+        Write-Verbose "Returning plain text password for '$credentialTarget'"
         return $secureCredential.GetNetworkCredential().Password
     }
 
