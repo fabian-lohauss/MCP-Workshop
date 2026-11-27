@@ -6,10 +6,9 @@ param (
 $ErrorActionPreference = 'Stop'
 Import-Module "$PSScriptRoot\..\PowerShell\Modules\WindowsCredentialManager\WindowsCredentialManager.psd1"
 
-$credential = Get-WindowsCredential -Target "WCM-MCP:Secret:$SecretName" -Required
-
 $connectionString = "Data Source=tcp:127.0.0.1,$Port;Initial Catalog=master;Encrypt=True;TrustServerCertificate=True;Connect Timeout=5;Pooling=False"
 
+$credential = Get-WindowsCredential -Target "WCM-MCP:Secret:$SecretName" -Required
 # SqlCredential uses the WCM password as a SecureString without converting it to plaintext.
 $sqlCredential = [System.Data.SqlClient.SqlCredential]::new('sa', $credential.Password)
 $connection = New-Object System.Data.SqlClient.SqlConnection -ArgumentList $connectionString, $sqlCredential
