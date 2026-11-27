@@ -297,10 +297,12 @@ powershell -NoProfile -File .\scripts\Test-SqlReadiness.ps1 `
 ```
 
 [Test-SqlReadiness.ps1](scripts/Test-SqlReadiness.ps1) imports the included
-WindowsCredentialManager module and uses `Get-WindowsCredential -Target` to read
+WindowsCredentialManager module and uses `Get-WindowsCredential -Target -Required` to read
 the exact `WCM-MCP:Secret:workshop.sql` credential. `-Target` does not add a prefix;
 the existing `-Name` parameter still adds `ps:` for legacy module credentials.
 Use the same Windows user that created the secret.
+`-Required` throws if the credential is missing. Without it, the function keeps
+returning `$null` for missing credentials.
 
 The script uses the built-in .NET SQL client to connect directly to
 `tcp:127.0.0.1,1433` as `sa`. Supply your published host port with `-Port` if it is
@@ -309,11 +311,11 @@ does not convert it to plaintext or put it in a connection string, command
 arguments, files, or environment variables. No `wslc exec` or local `sqlcmd`
 installation is needed.
 
-The script executes `SELECT 1` and reports readiness only when it returns `1`.
-Missing secrets, SQL failures, and unexpected query results are explicit errors.
-SQL errors expose only their numeric code, not raw server messages. Login and
-query timeouts are five seconds. Connections, commands, and the retrieved
-SecureString are disposed afterward; connection pooling is disabled.
+This workshop example opens a connection and runs `SELECT 1` before reporting readiness.
+Missing secrets produce an explicit error; connection and query failures surface
+the SQL client's error. The login timeout is five seconds. On success, the command,
+connection, and retrieved SecureString are disposed; connection pooling is disabled. This short
+example omits failure-path cleanup; the terminal command exits on failure.
 The connection is encrypted with `TrustServerCertificate=True` for the demo's
 self-signed certificate. This is a local-development choice, not production
 certificate guidance.

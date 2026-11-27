@@ -28,13 +28,15 @@ public static class CredentialCleanup
         try {
             [WindowsCredentialManager]::WriteCredential($target, [pscredential]::new('test', $exactPassword)) | Should -BeTrue
             [WindowsCredentialManager]::WriteCredential($legacyTarget, [pscredential]::new('test', $legacyPassword)) | Should -BeTrue
-            $exact = Get-WindowsCredential -Target $target
-            $legacy = Get-WindowsCredential -Name $target
+            $exact = Get-WindowsCredential -Target $target -Required
+            $legacy = Get-WindowsCredential -Name $target -Required
             $exact.GetNetworkCredential().Password | Should -Be 'disposable-exact-value'
             $legacy.GetNetworkCredential().Password | Should -Be 'disposable-legacy-value'
 
             [WcmPowerShellTests.CredentialCleanup]::CredDeleteW($target, 1, 0) | Should -BeTrue
             Get-WindowsCredential -Target $target | Should -BeNullOrEmpty
+            { Get-WindowsCredential -Target $target -Required } |
+                Should -Throw "*Credential '$target' was not found*"
         }
         finally {
             [void][WcmPowerShellTests.CredentialCleanup]::CredDeleteW($target, 1, 0)
@@ -44,6 +46,13 @@ public static class CredentialCleanup
             $exactPassword.Dispose()
             $legacyPassword.Dispose()
         }
+    }
+
+    It 'requires missing legacy credentials only when requested' {
+        $name = 'Pester-' + [guid]::NewGuid().ToString('N')
+        Get-WindowsCredential -Name $name | Should -BeNullOrEmpty
+        { Get-WindowsCredential -Name $name -Required } |
+            Should -Throw "*Credential 'ps:$name' was not found*"
     }
 }
 
@@ -55,14 +64,14 @@ Describe 'Direct SQL readiness' {
             $password.MakeReadOnly()
             [pscredential]::new('test', $password)
         }
-        $fakeCommand = [pscustomobject]@{ CommandText = ''; CommandTimeout = 0; Result = 1; Disposed = $false }
-        $fakeCommand | Add-Member ScriptMethod ExecuteScalar { $this.Result }
+        $fakeCommand = [pscustomobject]@{ CommandText = ''; Executed = $false; Disposed = $false }
+        $fakeCommand | Add-Member ScriptMethod ExecuteScalar { $this.Executed = $true; return 1 }
         $fakeCommand | Add-Member ScriptMethod Dispose { $this.Disposed = $true }
         $fakeConnection = [pscustomobject]@{
-            Arguments = $null; Command = $fakeCommand; Opened = $false; Disposed = $false
+            Arguments = $null; Opened = $false; Disposed = $false
         }
+        $fakeConnection | Add-Member ScriptMethod CreateCommand { $fakeCommand }
         $fakeConnection | Add-Member ScriptMethod Open { $this.Opened = $true }
-        $fakeConnection | Add-Member ScriptMethod CreateCommand { $this.Command }
         $fakeConnection | Add-Member ScriptMethod Dispose { $this.Disposed = $true }
         Mock New-Object {
             $fakeConnection.Arguments = $ArgumentList
@@ -83,24 +92,29 @@ Describe 'Direct SQL readiness' {
         $fakeConnection.Arguments[1].UserId | Should -BeExactly 'sa'
         $fakeConnection.Opened | Should -BeTrue
         $fakeCommand.CommandText | Should -BeExactly 'SELECT 1'
-        $fakeCommand.CommandTimeout | Should -Be 5
+        $fakeCommand.Executed | Should -BeTrue
         $fakeCommand.Disposed | Should -BeTrue
         $fakeConnection.Disposed | Should -BeTrue
         Should -Invoke Get-WindowsCredential -Times 1 -Exactly -ParameterFilter {
-            $Target -eq 'WCM-MCP:Secret:readiness.test' -and -not $AsPlainText
+            $Target -eq 'WCM-MCP:Secret:readiness.test' -and $Required -and -not $AsPlainText
         }
     }
 
-    It 'does not report readiness for an unexpected query result' {
-        $fakeCommand.Result = 0
-        { & $readinessScript } | Should -Throw '*query did not return the expected result*'
-        $fakeCommand.Disposed | Should -BeTrue
-        $fakeConnection.Disposed | Should -BeTrue
+    It 'surfaces connection failures' {
+        $fakeConnection | Add-Member ScriptMethod Open { throw 'Connection failed.' } -Force
+        { & $readinessScript } | Should -Throw '*Connection failed.*'
+    }
+
+    It 'does not report readiness when the query fails' {
+        $fakeCommand | Add-Member ScriptMethod ExecuteScalar { throw 'Query failed.' } -Force
+        { & $readinessScript } | Should -Throw '*Query failed.*'
     }
 
     It 'does not create a connection when the named secret is missing' {
-        Mock Get-WindowsCredential { $null }
-        { & $readinessScript } | Should -Throw '*named SQL secret was not found*'
+        Mock Get-WindowsCredential {
+            throw "Credential '$Target' was not found in Windows Credential Manager."
+        } -ParameterFilter { $Required }
+        { & $readinessScript } | Should -Throw '*was not found in Windows Credential Manager*'
         Should -Invoke New-Object -Times 0 -Exactly -ParameterFilter { $TypeName -eq 'System.Data.SqlClient.SqlConnection' }
     }
 }
@@ -115,7 +129,7 @@ Describe 'SQL connection failures' {
         }
     }
 
-    It 'reports a real refused connection without exposing raw SQL errors or passwords' {
+    It 'reports a real refused connection without exposing the password' {
         $socket = [System.Net.Sockets.Socket]::new(
             [System.Net.Sockets.AddressFamily]::InterNetwork,
             [System.Net.Sockets.SocketType]::Stream,
@@ -129,7 +143,7 @@ Describe 'SQL connection failures' {
             catch {
                 $message = $_.Exception.Message
             }
-            $message | Should -Match '^SQL readiness check failed \(SQL error -?\d+\)'
+            $message | Should -Not -BeNullOrEmpty
             $message | Should -Not -BeLike '*disposable-readiness-password*'
         }
         finally {

@@ -85,7 +85,8 @@ function Get-WindowsCredential {
         [Parameter(Mandatory = $true, ParameterSetName = 'Target')]
         [ValidateNotNullOrEmpty()]
         [string]$Target,
-        [switch]$AsPlainText
+        [switch]$AsPlainText,
+        [switch]$Required
     )
     $credentialTarget = if ($PSCmdlet.ParameterSetName -eq 'Target') {
         $Target
@@ -101,6 +102,9 @@ function Get-WindowsCredential {
     $secureCredential = [WindowsCredentialManager]::ReadCredential($credentialTarget)
 
     if ($null -eq $secureCredential) {
+        if ($Required) {
+            throw "Credential '$credentialTarget' was not found in Windows Credential Manager."
+        }
         Write-Verbose "No secret found for '$credentialTarget'"
         return $null
     }
